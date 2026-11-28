@@ -18,11 +18,15 @@
   <a href="https://github.com/ludovic111/horizon"><b>Horizon</b></a>
 </p>
 
-# Starling
+# Harde Rust Bedrock
 
-**Starling, formerly Horizon Android, is a lightweight port of Minecraft: Java Edition 26.3 to Android.** Co-founded by [JuanLuci](https://github.com/JuanLuci), founder of Starling, and [Vasysik](https://github.com/Vasysik), founder of Horizon Android. It is a fork of [Horizon](https://github.com/ludovic111/horizon), the Java game rewritten in Rust: it reads the same worlds, follows the same rules and generates the same terrain as Java Edition, and is checked against it by differential harnesses. You play it on the files from your own copy of Minecraft; it is free, open source and unofficial. And it runs natively, with no Java virtual machine and no OpenGL translation in between, so it starts fast and plays smoothly on a phone.
+**Harde Rust Bedrock is an Android-focused fork of Starling, built in Rust.** Its first goal is to preserve Starling's working Java Edition compatibility while developing a Bedrock-inspired mobile experience: touch-first controls, familiar inventory and HUD behavior, and performance profiles tuned for Android devices. It is not Microsoft's Bedrock engine and does not claim native Bedrock world or protocol compatibility. Co-founded by [JuanLuci](https://github.com/JuanLuci), founder of Starling, and [Vasysik](https://github.com/Vasysik), founder of Horizon Android. It is a fork of [Horizon](https://github.com/ludovic111/horizon), the Java game rewritten in Rust: it reads the same worlds, follows the same rules and generates the same terrain as Java Edition, and is checked against it by differential harnesses. You play it on the files from your own copy of Minecraft; it is free, open source and unofficial. And it runs natively, with no Java virtual machine and no OpenGL translation in between, so it starts fast and plays smoothly on a phone.
 
 > Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft. Starling contains no Minecraft code, assets or data: you need your own legally obtained copy of Minecraft: Java Edition 26.3.
+
+## Harde Rust Bedrock direction
+
+This repository starts from Starling's existing Android client and keeps its upstream attribution and licensing. The first development phase is deliberately conservative: retain working game, launcher, account, world, networking and mod behavior; establish a separate Harde identity; then improve mobile UX and measured performance without replacing working systems blindly. See [the Harde Rust Bedrock development plan](docs/harde-rust-bedrock.md).
 
 ## Download
 
