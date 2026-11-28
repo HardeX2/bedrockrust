@@ -1,0 +1,151 @@
+name: StarBedrock Android
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [starling, main, master, harde-bedrock-foundation]
+    tags: ['starbedrock-v*']
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish a GitHub Release after the APK builds successfully
+        type: boolean
+        required: true
+        default: false
+      version:
+        description: Release version (MAJOR.MINOR.PATCH)
+        type: string
+        required: true
+        default: 0.1.0
+
+permissions:
+  contents: read
+
+concurrency:
+  group: starbedrock-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and validate Android ARM64 APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      HARDE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '0.1.0' }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Resolve tag version
+        if: startsWith(github.ref, 'refs/tags/starbedrock-v')
+        run: |
+          VERSION="${GITHUB_REF_NAME#starbedrock-v}"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "HARDE_VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Install Android SDK components
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "build-tools;35.0.0" "platforms;android-36" "ndk;28.2.13676358" > /dev/null
+
+      - name: Install pinned Rust toolchain and Android target
+        run: bash tools/ci/rustup_install.sh --profile minimal --component rust-src --target aarch64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --version 3.5.4 --locked
+
+      - name: Configure build memory
+        run: |
+          sudo fallocate -l 8G "$RUNNER_TEMP/starbedrock-build.swap"
+          sudo chmod 600 "$RUNNER_TEMP/starbedrock-build.swap"
+          sudo mkswap "$RUNNER_TEMP/starbedrock-build.swap" > /dev/null
+          sudo swapon "$RUNNER_TEMP/starbedrock-build.swap"
+          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+
+      - name: Configure Android signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.HARDE_ANDROID_KEYSTORE_BASE64 }}
+          KEY_ALIAS_SECRET: ${{ secrets.HARDE_ANDROID_KEY_ALIAS }}
+          STORE_PASSWORD_SECRET: ${{ secrets.HARDE_ANDROID_STORE_PASSWORD }}
+          KEY_PASSWORD_SECRET: ${{ secrets.HARDE_ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/harde-release.jks"
+            echo "HORIZON_ANDROID_KEYSTORE=$RUNNER_TEMP/harde-release.jks" >> "$GITHUB_ENV"
+            echo "HORIZON_ANDROID_KEY_ALIAS=${KEY_ALIAS_SECRET:-harde}" >> "$GITHUB_ENV"
+            echo "HORIZON_ANDROID_STORE_PASSWORD=${STORE_PASSWORD_SECRET:-android}" >> "$GITHUB_ENV"
+            echo "HORIZON_ANDROID_KEY_PASSWORD=${KEY_PASSWORD_SECRET:-${STORE_PASSWORD_SECRET:-android}}" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No persistent Harde signing key configured. This APK uses a temporary debug key and is not suitable for update-compatible production releases."
+          fi
+
+      - name: Build StarBedrock Android APK
+        run: python3 packaging/android/build_apk.py --abi arm64-v8a --profile quick
+
+      - name: Verify APK package, ABI and signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="target/android/starbedrock-${HARDE_VERSION}-arm64-v8a.apk"
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | grep -F "package: name='io.github.hardex2.bedrockrust'"
+          unzip -l "$APK" | grep -F 'lib/arm64-v8a/libhorizon_android.so'
+          sha256sum "$APK" | tee "$APK.sha256"
+          ls -lh "$APK"
+
+      - name: Upload APK and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: StarBedrock-Android-arm64-v8a
+          path: |
+            target/android/starbedrock-*.apk
+            target/android/starbedrock-*.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/starbedrock-v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download validated APK
+        uses: actions/download-artifact@v4
+        with:
+          name: StarBedrock-Android-arm64-v8a
+          path: release
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/starbedrock-v* ]]; then
+            TAG="$GITHUB_REF_NAME"
+            VERSION="${TAG#starbedrock-v}"
+          else
+            VERSION="$INPUT_VERSION"
+            [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            TAG="starbedrock-v$VERSION"
+          fi
+          gh release create "$TAG" release/starbedrock-*.apk release/starbedrock-*.apk.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "StarBedrock $VERSION" \
+            --notes "Android ARM64 build. Bedrock 26.66 / protocol 2225 is a target reference, not implemented gameplay. See docs/bedrock-compatibility.md for current status." \
+            --latest
