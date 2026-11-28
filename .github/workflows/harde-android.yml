@@ -84,11 +84,13 @@ jobs:
           fi
 
       - name: Build Harde Rust Bedrock APK
+        env:
+          HARDE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '0.1.0' }}
         run: python3 packaging/android/build_apk.py --abi arm64-v8a --profile quick
 
       - name: Verify APK exists
         run: |
-          APK="target/android/harde-rust-bedrock-0.1.0-arm64-v8a.apk"
+          APK="target/android/harde-rust-bedrock-${HARDE_VERSION:-0.1.0}-arm64-v8a.apk"
           test -s "$APK"
           ls -lh "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$APK"
@@ -97,7 +99,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Harde-Rust-Bedrock-Android-arm64-v8a
-          path: target/android/harde-rust-bedrock-0.1.0-arm64-v8a.apk
+          path: target/android/harde-rust-bedrock-*.apk
           if-no-files-found: error
           retention-days: 30
 
