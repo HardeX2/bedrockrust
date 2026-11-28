@@ -1,0 +1,132 @@
+name: Harde Rust Bedrock Android
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [starling, main, master, harde-bedrock-foundation]
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish a GitHub Release after the APK builds successfully
+        type: boolean
+        required: true
+        default: false
+      version:
+        description: Harde release version (without v), for example 0.1.0
+        type: string
+        required: true
+        default: 0.1.0
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harde-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Android ARM64 APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Install Android SDK components
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "build-tools;35.0.0" "platforms;android-36" "ndk;28.2.13676358" > /dev/null
+
+      - name: Install pinned Rust toolchain and Android target
+        run: bash tools/ci/rustup_install.sh --profile minimal --component rust-src --target aarch64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --version 3.5.4 --locked
+
+      - name: Configure build memory
+        run: |
+          sudo fallocate -l 8G "$RUNNER_TEMP/harde-build.swap"
+          sudo chmod 600 "$RUNNER_TEMP/harde-build.swap"
+          sudo mkswap "$RUNNER_TEMP/harde-build.swap" > /dev/null
+          sudo swapon "$RUNNER_TEMP/harde-build.swap"
+          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+          free -h
+
+      - name: Configure Android signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.HARDE_ANDROID_KEYSTORE_BASE64 }}
+          KEY_ALIAS_SECRET: ${{ secrets.HARDE_ANDROID_KEY_ALIAS }}
+          STORE_PASSWORD_SECRET: ${{ secrets.HARDE_ANDROID_STORE_PASSWORD }}
+          KEY_PASSWORD_SECRET: ${{ secrets.HARDE_ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/harde-release.jks"
+            echo "HORIZON_ANDROID_KEYSTORE=$RUNNER_TEMP/harde-release.jks" >> "$GITHUB_ENV"
+            echo "HORIZON_ANDROID_KEY_ALIAS=${KEY_ALIAS_SECRET:-harde}" >> "$GITHUB_ENV"
+            echo "HORIZON_ANDROID_STORE_PASSWORD=$STORE_PASSWORD_SECRET" >> "$GITHUB_ENV"
+            echo "HORIZON_ANDROID_KEY_PASSWORD=${KEY_PASSWORD_SECRET:-$STORE_PASSWORD_SECRET}" >> "$GITHUB_ENV"
+          else
+            echo "No HARDE_ANDROID_KEYSTORE_BASE64 secret found; using the build script's temporary debug key."
+            echo "For stable updates between releases, configure the four HARDE_ANDROID_* signing secrets."
+          fi
+
+      - name: Build Harde Rust Bedrock APK
+        run: python3 packaging/android/build_apk.py --abi arm64-v8a --profile quick
+
+      - name: Verify APK exists
+        run: |
+          APK="target/android/harde-rust-bedrock-0.1.0-arm64-v8a.apk"
+          test -s "$APK"
+          ls -lh "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$APK"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Harde-Rust-Bedrock-Android-arm64-v8a
+          path: target/android/harde-rust-bedrock-0.1.0-arm64-v8a.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Harde-Rust-Bedrock-Android-arm64-v8a
+          path: release
+
+      - name: Publish release and attach APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Version must use MAJOR.MINOR.PATCH (for example 0.1.0)"
+            exit 1
+          fi
+          TAG="harde-v$VERSION"
+          gh release create "$TAG" release/harde-rust-bedrock-0.1.0-arm64-v8a.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Harde Rust Bedrock $VERSION" \
+            --notes "Initial Harde Rust Bedrock Android ARM64 build, based on Starling.\n\nMinecraft Bedrock 26.66 (network protocol 2225) is the compatibility reference only; this APK does not yet implement the Bedrock engine or Bedrock network protocol. Current gameplay compatibility follows the inherited Starling Java Edition implementation." \
+            --latest
